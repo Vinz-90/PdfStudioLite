@@ -24,6 +24,7 @@ sealed interface PdfMark {
         val y: Float,
         val width: Float,
         val height: Float,
+        val baselineY: Float,
         val oldText: String,
         val newText: String,
         val fontSize: Float,

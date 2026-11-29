@@ -21,6 +21,11 @@ class PdfPageView(context: Context) : View(context) {
         set(value) { field = value; draftInk.clear(); draftBox = null; invalidate() }
     var marks: List<PdfMark> = emptyList()
         set(value) { field = value; invalidate() }
+    // Search marks are strictly temporary UI overlays, never exported into the PDF.
+    var searchHits: List<PdfSearchMatch> = emptyList()
+        set(value) { field = value; invalidate() }
+    var activeSearchHit: PdfSearchMatch? = null
+        set(value) { field = value; invalidate() }
 
     var onPlace: ((Float, Float) -> Unit)? = null
     var onSelectText: ((Float, Float) -> Unit)? = null
@@ -84,6 +89,15 @@ class PdfPageView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun focusOnSearchMatch(hit: PdfSearchMatch) {
+        if (width == 0 || height == 0) return
+        zoom = max(zoom, 1.65f)
+        panX = (paperWidth / 2f - hit.x - hit.width / 2f) * scale()
+        panY = (paperHeight / 2f - hit.y - hit.height / 2f) * scale()
+        restrictPan()
+        invalidate()
+    }
+
     private fun fittedScale(): Float = min(width.toFloat() / paperWidth, height.toFloat() / paperHeight)
         .coerceAtLeast(0.001f)
     private fun scale(): Float = fittedScale() * zoom
@@ -129,6 +143,19 @@ class PdfPageView(context: Context) : View(context) {
         canvas.save()
         canvas.clipRect(left, top, right, bottom)
         marks.forEach { drawMark(canvas, it) }
+        searchHits.forEach { hit ->
+            val selected = hit == activeSearchHit
+            paint.color = if (selected) Color.argb(125, 255, 151, 33)
+                else Color.argb(82, 255, 231, 84)
+            canvas.drawRect(px(hit.x), py(hit.y), px(hit.x + hit.width),
+                py(hit.y + hit.height), paint)
+            if (selected) {
+                ink.color = Color.rgb(234, 88, 12)
+                ink.strokeWidth = 2.0f * resources.displayMetrics.density
+                canvas.drawRect(px(hit.x), py(hit.y), px(hit.x + hit.width),
+                    py(hit.y + hit.height), ink)
+            }
+        }
         draftBox?.let {
             paint.color = if (tool == EditorTool.HIGHLIGHT) Color.argb(90, 250, 204, 21) else Color.WHITE
             canvas.drawRect(px(it.left), py(it.top), px(it.right), py(it.bottom), paint)
@@ -154,6 +181,7 @@ class PdfPageView(context: Context) : View(context) {
     private fun drawMark(canvas: Canvas, mark: PdfMark) {
         when (mark) {
             is PdfMark.Text -> {
+                textPaint.typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
                 textPaint.color = mark.color
                 textPaint.textSize = mark.fontSize * scale()
                 mark.text.split('\n').forEachIndexed { index, line ->
@@ -171,9 +199,16 @@ class PdfPageView(context: Context) : View(context) {
                         try { android.graphics.Typeface.createFromFile(path) }
                         catch (_: Exception) { android.graphics.Typeface.DEFAULT }
                     }
-                } ?: android.graphics.Typeface.DEFAULT
-                canvas.drawText(mark.newText.take(300), px(mark.x),
-                    py(mark.y + mark.fontSize), textPaint)
+                } ?: android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
+                val oneLine = mark.newText.replace('\n', ' ').take(300)
+                val limit = max(1f, (mark.width - 2f) * scale())
+                val naturalWidth = textPaint.measureText(oneLine)
+                if (naturalWidth > limit) textPaint.textSize *= limit / naturalWidth
+                canvas.save()
+                canvas.clipRect(px(mark.x), py(mark.y), px(mark.x + mark.width),
+                    py(mark.y + mark.height))
+                canvas.drawText(oneLine, px(mark.x + 1f), py(mark.baselineY), textPaint)
+                canvas.restore()
             }
             is PdfMark.Whiteout -> {
                 paint.color = Color.WHITE

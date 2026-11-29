@@ -1,45 +1,23 @@
-# Build a testable Android APK
+# Build and install PDF Studio v0.4 Android beta
 
-**This project is source code, not a compiled APK.** The supplied workflow can build a debug APK using GitHub Actions; Android Studio works too. No paid cloud build service is required for public repositories, although GitHub usage limits/availability may apply.
+## From your existing GitHub repository
 
-## Option A — GitHub Actions (no Android Studio)
+1. Extract `PDF_Studio_Android_v0.4_Source.zip` on your computer. **Open the `PdfStudioLite` folder inside it.** Upload its *contents* into the **root** of your existing repository (the same place you have `app/`, `build.gradle.kts`, `settings.gradle.kts`). Preserve directories and replace old copies when GitHub asks. Do **not** upload the outer `PdfStudioLite` folder as a nested folder. Ensure the new `SignatureLibrary.kt`, `PdfTextInspector.kt`, `MainActivity.kt`, and `shared_file_paths.xml` have been uploaded.
+2. Ensure `.github/workflows/android.yml` is updated to the version in this project. If you also have an obsolete `.github/workflows/build-android-apk.yml`, remove the duplicate to avoid two workflow runs.
+3. Commit the new files to `main`. The workflow will run automatically, or go to **Actions → Build Android test APK → Run workflow**.
+4. Open the new run. **If green/successful**, scroll to **Artifacts → PDF-Studio-Android-APK**, download and unzip it.
+5. Install `app-debug.apk` on an Android emulator (drag the file onto the emulator), or install it on a phone and permit installation from the selected file manager when Android prompts. This is a **test debug build**, not a Play Store release.
 
-1. Sign into https://github.com and create a new repository.
-2. Upload the *contents* of this `PdfStudioLite` folder into the repository root. Preserve the `.github/workflows/build-android-apk.yml` file and the `app/` directory. A Git-capable file manager or computer may be needed to upload nested folders.
-3. Open **Actions → Build Android test APK → Run workflow** on GitHub (or push source to your `main` branch).
-4. After the workflow **succeeds**, open the run and download the **PDF-Studio-Android-APK** artifact. Extract the archive; the APK inside is `app-debug.apk`.
-5. On your Android phone, open the APK and allow installation from that source when Android asks. On some phones this is under **Settings → Apps → Special app access → Install unknown apps**. Disable that permission again afterward if you prefer.
+**Important:** The debug APK may not install over an older copy signed with a *different* signing key (for example one built in Android Studio and another built on GitHub). In that case, uninstall the old app first **after saving all edited PDFs and noting saved signatures**. Uninstalling removes local app data, including reusable signature templates.
 
-**Important:** The Android test APK is unsigned with a production publishing key. The Gradle debug build uses an automatically generated **debug signing key**, suitable only for personal testing. Never distribute a debug APK as a production release.
+## Using Android Studio
 
-## Option B — Android Studio
+Open `PdfStudioLite/` as a project, sync Gradle, select a device or emulator, and choose **Build → Build APK(s)** or run the `app` configuration. Android Studio needs Android SDK 35 and Java 17. The generated debug APK is normally `app/build/outputs/apk/debug/app-debug.apk`.
 
-1. Install Android Studio and Android SDK Platform 35 on a computer.
-2. Open the project directory; use Java 17.
-3. Sync dependencies and run `:app:assembleDebug`. Required: Android Gradle Plugin 8.9.2, Gradle 8.11.1, Kotlin 2.1.20.
-4. Install `app/build/outputs/apk/debug/app-debug.apk` on your Android phone.
+## If the build fails
 
-The repository does not bundle a Gradle wrapper JAR; the GitHub workflow installs the correct Gradle version automatically.
+Open the failed GitHub Actions run → `Build debug APK` job → expand the **first red step** and copy the actual error lines. Screenshots of the final failure lines also help. Don't change Java/Gradle versions arbitrarily; use the provided workflow until the first error is diagnosed.
 
-## Smoke test on phone
+## Recommended v0.4 phone tests
 
-1. Tap **More → New blank PDF**. Add Text and place it. Draw with Pen, add Highlight, and Sign.
-2. Tap **Save as** and save a new PDF using Android's file picker.
-3. Open the saved PDF and check the placement of each mark; test sharing via **More → Share last saved PDF** immediately after saving.
-4. Open an existing searchable PDF. Use **More → Search document text** and **More → Go to page**.
-5. Try a PDF containing *text* AcroForm fields using **More → Fill text form fields**. Other form controls are not supported.
-
-## Limitations
-
-- This is an **untested beta**, not feature-parity with Adobe Acrobat. It has not been compiled or run by the author in this environment.
-- Handwritten image signatures are **not** certificate-backed digital signatures. The app does not verify signatory identity.
-- Cover/whiteout is **not secure redaction**: covered content remains inside the PDF and may be extractable. Do not use to redact secrets.
-- Added text is rasterized and not searchable; existing text cannot be selected and rewritten in place.
-- Password-protected PDFs, malformed PDFs, complex crop/rotation settings, special fonts, and some AcroForms may fail or render inaccurately.
-- Search scans original selectable PDF text, not scans/OCR and not freshly added text.
-- Form filling is limited to PDF AcroForm text fields. New values become visible after saving and reopening.
-- Works entirely on-device, with no document uploads and no internet permission. The build process requires internet access to download dependencies.
-
-## Safety and privacy
-
-The app uses the Android document picker and stores temporary working copies in its private cache. It does not request broad file storage or internet permissions. Documents are not uploaded by this app. For legally binding use or sensitive redaction, use a vetted and audited solution instead.
+Refer to `WHAT_IS_NEW_v0.4.md` for the detailed manual testing checklist: in-place replacement, multi-occurrence search highlighting, fixed toolbar, export/share of unsaved edits, reusable signature creation/selection/deletion and printing.

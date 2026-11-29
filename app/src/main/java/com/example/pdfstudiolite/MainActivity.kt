@@ -2,6 +2,8 @@ package com.example.pdfstudiolite
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.graphics.drawable.GradientDrawable
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -21,15 +23,17 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
-import android.widget.HorizontalScrollView
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import androidx.core.content.FileProvider
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.abs
 
 /** Offline PDF reader/editor MVP. No storage permission or network access is required. */
 class MainActivity : Activity() {
@@ -50,12 +54,18 @@ class MainActivity : Activity() {
     private var textHits: List<PdfTextHit> = emptyList()
     private var textHitsPage: Int = -1
     private var pendingSignature: List<List<PointF>>? = null
+    private var searchMatches: List<PdfSearchMatch> = emptyList()
+    private var searchIndex = -1
+    private var searchQuery = ""
+    private lateinit var searchBar: LinearLayout
+    private lateinit var searchLabel: TextView
     private lateinit var pageView: PdfPageView
     private lateinit var statusText: TextView
     private lateinit var pageText: TextView
     private lateinit var previousButton: Button
     private lateinit var nextButton: Button
     private lateinit var saveButton: Button
+    private lateinit var shareButton: Button
     private val toolButtons = mutableMapOf<EditorTool, Button>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,6 +82,9 @@ class MainActivity : Activity() {
         isAllCaps = false
         setOnClickListener { action() }
         minimumHeight = dp(44)
+        minimumWidth = 0
+        minWidth = 0
+        setPadding(dp(6), 0, dp(6), 0)
     }
 
     private fun buildInterface() {
@@ -87,59 +100,51 @@ class MainActivity : Activity() {
             insets
         }
 
+        // Fixed-width compact top app bar and five evenly spaced edit modes.
+        // No sideways-scrolling toolbar or invisible actions off-screen.
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(10), dp(5), dp(10), dp(5))
             setBackgroundColor(Color.rgb(8, 47, 73))
         }
         val heading = TextView(this).apply {
             text = "PDF Studio"
-            textSize = 20f
+            textSize = 18f
             setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER_VERTICAL
             setTypeface(null, android.graphics.Typeface.BOLD)
         }
-        header.addView(heading, LinearLayout.LayoutParams(0, dp(48), 1f))
-        val menu = newButton("More") { showMoreMenu() }
-        val open = newButton("Open") { openPdfPicker() }
-        saveButton = newButton("Save as") { savePdfPicker() }
-        header.addView(menu)
-        header.addView(open)
-        header.addView(saveButton)
+        header.addView(heading, LinearLayout.LayoutParams(0, dp(46), 1f))
+        fun topAction(button: Button) {
+            button.textSize = 12f
+            header.addView(button, LinearLayout.LayoutParams(dp(65), dp(42)))
+        }
+        topAction(newButton("Open") { openPdfPicker() })
+        saveButton = newButton("Save") { savePdfPicker() }
+        topAction(saveButton)
+        shareButton = newButton("Share") { sharePdfWithEdits() }
+        topAction(shareButton)
         root.addView(header)
 
-        val scroller = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setBackgroundColor(Color.rgb(239, 246, 249))
-        }
         val tools = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(6), dp(2), dp(6), dp(2))
+            gravity = Gravity.CENTER
+            setPadding(dp(4), dp(5), dp(4), dp(5))
+            setBackgroundColor(Color.rgb(239, 246, 249))
         }
         fun tool(label: String, mode: EditorTool, action: () -> Unit) {
-            val button = newButton(label, action)
+            val button = newButton(label, action).apply { textSize = 12f }
             toolButtons[mode] = button
-            tools.addView(button)
+            tools.addView(button, LinearLayout.LayoutParams(0, dp(44), 1f))
         }
-        tool("View", EditorTool.VIEW) { setTool(EditorTool.VIEW, "Drag to pan or pinch to zoom") }
+        tool("View", EditorTool.VIEW) { setTool(EditorTool.VIEW, "Pinch to zoom or drag to pan") }
+        tool("Edit", EditorTool.EDIT) { prepareTextEdit() }
         tool("Text", EditorTool.TEXT) { askForText() }
-        tool("Edit text", EditorTool.EDIT) { prepareTextEdit() }
         tool("Sign", EditorTool.SIGN) { captureSignature() }
-        tool("Cover", EditorTool.COVER) {
-            if (ensureOpen()) setTool(EditorTool.COVER, "Drag over text to hide it visually (not secure redaction)")
-        }
-        tool("Highlight", EditorTool.HIGHLIGHT) {
-            if (ensureOpen()) setTool(EditorTool.HIGHLIGHT, "Drag to mark a highlighted area")
-        }
-        tool("Pen", EditorTool.DRAW) {
-            if (ensureOpen()) setTool(EditorTool.DRAW, "Draw with your finger; color and width are in More")
-        }
-        tools.addView(newButton("Undo") { undo() })
-        tools.addView(newButton("Redo") { redo() })
-        tools.addView(newButton("−") { pageView.zoomBy(1f / 1.25f) })
-        tools.addView(newButton("+") { pageView.zoomBy(1.25f) })
-        scroller.addView(tools)
-        root.addView(scroller)
+        val toolsMore = newButton("Tools") { showMoreMenu() }.apply { textSize = 12f }
+        tools.addView(toolsMore, LinearLayout.LayoutParams(0, dp(44), 1f))
+        root.addView(tools)
 
         statusText = TextView(this).apply {
             text = "Choose Open to select a PDF."
@@ -148,6 +153,29 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(6), dp(14), dp(6))
         }
         root.addView(statusText)
+
+        searchBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setBackgroundColor(Color.rgb(255, 247, 237))
+        }
+        searchLabel = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.rgb(124, 45, 18))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        searchBar.addView(searchLabel, LinearLayout.LayoutParams(0, dp(42), 1f))
+        fun searchButton(label: String, action: () -> Unit) {
+            val button = newButton(label, action).apply { textSize = 16f }
+            searchBar.addView(button, LinearLayout.LayoutParams(dp(42), dp(42)))
+        }
+        searchButton("‹") { moveSearch(-1) }
+        searchButton("›") { moveSearch(1) }
+        searchButton("×") { clearSearch() }
+        root.addView(searchBar)
 
         pageView = PdfPageView(this).apply {
             onPlace = { x, y -> placeItem(x, y) }
@@ -181,10 +209,15 @@ class MainActivity : Activity() {
         previousButton.isEnabled = pageCount > 0 && pageIndex > 0
         nextButton.isEnabled = pageCount > 0 && pageIndex < pageCount - 1
         saveButton.isEnabled = pageCount > 0
+        shareButton.isEnabled = pageCount > 0
         pageText.text = if (pageCount == 0) "0 / 0" else "${pageIndex + 1} / $pageCount"
         toolButtons.forEach { (mode, button) ->
             val active = mode == pageView.tool
-            button.setTextColor(if (active) Color.rgb(14, 116, 144) else Color.rgb(30, 41, 59))
+            button.setTextColor(if (active) Color.WHITE else Color.rgb(30, 41, 59))
+            button.background = GradientDrawable().apply {
+                setColor(if (active) Color.rgb(14, 116, 144) else Color.rgb(239, 246, 249))
+                cornerRadius = dp(13).toFloat()
+            }
         }
     }
 
@@ -292,6 +325,7 @@ class MainActivity : Activity() {
             pendingSignature = null
             textHits = emptyList()
             textHitsPage = -1
+            clearSearch()
             setTool(EditorTool.VIEW, "$fileName • Pinch to zoom, or select a tool to edit")
             renderPage(0)
             if (previousFile != file) previousFile?.delete()
@@ -351,6 +385,7 @@ class MainActivity : Activity() {
                         pagePdfHeight = result.third
                         pageView.showPage(result.first, result.second, result.third)
                         refreshEdits()
+                        updateSearchHighlights(focus = true)
                         statusText.text = "$fileName • ${edits.size} change(s) • Page ${pageIndex + 1}"
                         updateButtons()
                     }
@@ -364,6 +399,11 @@ class MainActivity : Activity() {
     private fun refreshEdits() { pageView.marks = edits.filter { it.page == pageIndex } }
 
     private fun addEdit(edit: PdfMark) {
+        // A second edit to the same word replaces the prior overlay; do not stack copies.
+        if (edit is PdfMark.Replacement) edits.removeAll { previous ->
+            previous is PdfMark.Replacement && previous.page == edit.page &&
+                abs(previous.x - edit.x) < 2f && abs(previous.y - edit.y) < 2f
+        }
         edits.add(edit)
         undone.clear()
         refreshEdits()
@@ -390,32 +430,42 @@ class MainActivity : Activity() {
 
     private fun showMoreMenu() {
         val choices = arrayOf(
-            "New blank PDF", "Search document text", "Go to page",
-            "Fill text form fields", "Share last saved PDF", "Pen and text color",
-            "Pen thickness", "Print document", "Font matching help", "About and limitations"
+            "Find text on page", "Draw with pen", "Highlight area", "Cover area (visual)",
+            "Undo", "Redo", "Zoom in", "Zoom out", "Print PDF",
+            "New blank PDF", "Go to page", "Fill text form fields",
+            "Pen and text color", "Pen thickness", "Saved signatures",
+            "Font matching help", "About and limitations"
         )
         AlertDialog.Builder(this).setTitle("PDF Studio tools")
             .setItems(choices) { _, chosen ->
                 when (chosen) {
-                    0 -> makeBlankPdf()
-                    1 -> showSearchDialog()
-                    2 -> showGoToDialog()
-                    3 -> showFormFields()
-                    4 -> shareLastSaved()
-                    5 -> chooseColor()
-                    6 -> chooseThickness()
-                    7 -> printCurrentDocument()
-                    8 -> AlertDialog.Builder(this).setTitle("Font matching")
-                        .setMessage("Select Edit text, tap text in a searchable PDF, and the font assistant " +
-                            "will read its font name and suggest a legal open-source match. " +
-                            "Choose Get matched font to download it from Google Fonts. " +
-                            "Scanned pages need OCR. Edits are visual overlays, not secure removal.")
+                    0 -> showSearchDialog()
+                    1 -> if (ensureOpen()) setTool(EditorTool.DRAW, "Draw on the PDF; set pen color/width in Tools")
+                    2 -> if (ensureOpen()) setTool(EditorTool.HIGHLIGHT, "Drag over text to highlight it")
+                    3 -> if (ensureOpen()) setTool(EditorTool.COVER, "Drag to cover visually; NOT secure redaction")
+                    4 -> undo()
+                    5 -> redo()
+                    6 -> pageView.zoomBy(1.25f)
+                    7 -> pageView.zoomBy(1f / 1.25f)
+                    8 -> printCurrentDocument()
+                    9 -> makeBlankPdf()
+                    10 -> showGoToDialog()
+                    11 -> showFormFields()
+                    12 -> chooseColor()
+                    13 -> chooseThickness()
+                    14 -> manageSavedSignatures()
+                    15 -> AlertDialog.Builder(this).setTitle("Font matching")
+                        .setMessage("Select Edit, tap a word in a searchable PDF and the font assistant " +
+                            "will read font metadata and suggest a legal open-source match. " +
+                            "A font is downloaded only with your consent. " +
+                            "Scanned pages need OCR. Editing is a visual replacement, not secure removal.")
                         .setPositiveButton("OK", null).show()
-                    9 -> AlertDialog.Builder(this).setTitle("About PDF Studio")
-                        .setMessage("Offline PDF reading, notes, ink, highlights, handwriting, and text-form filling. " +
-                            "Drawn signatures are not verified digital signatures. Cover is not secure redaction. " +
-                            "Existing PDF text replacement is visual only and not secure redaction; " +
-                            "text overlay and font matching are approximate. Some rotated, encrypted, or complex PDFs may be unsupported.")
+                    16 -> AlertDialog.Builder(this).setTitle("About PDF Studio")
+                        .setMessage("Visual text replacement, highlighting, drawing, handwritten signatures, printing, " +
+                            "and exporting a shareable PDF with edits. Search results are temporary and are not exported. " +
+                            "Original text remains in the PDF beneath visual replacements, so this is NOT secure " +
+                            "redaction or true text-stream editing. Exact font geometry varies by PDF. " +
+                            "Drawn signatures are not verified digital signatures. Scanned and rotated PDFs may be unsupported.")
                         .setPositiveButton("OK", null).show()
                 }
             }.show()
@@ -468,39 +518,74 @@ class MainActivity : Activity() {
             hint = "Word or phrase"
             inputType = InputType.TYPE_CLASS_TEXT
             setSingleLine(true)
+            setText(searchQuery)
+            selectAll()
         }
         AlertDialog.Builder(this).setTitle("Find text in PDF")
-            .setView(entry).setPositiveButton("Search") { _, _ ->
+            .setView(entry).setPositiveButton("Find") { _, _ ->
                 val query = entry.text.toString().trim()
                 if (query.isNotEmpty()) searchPages(query)
+                else clearSearch()
             }.setNegativeButton("Cancel", null).show()
     }
 
     private fun searchPages(query: String) {
         val source = originalFile ?: return
-        statusText.text = "Searching for: $query…"
+        statusText.text = "Finding every occurrence of '$query'…"
         io.execute {
             try {
-                val pages = mutableListOf<Int>()
-                PDDocument.load(source).use { doc ->
-                    val stripper = PDFTextStripper()
-                    for (number in 1..doc.numberOfPages) {
-                        stripper.startPage = number
-                        stripper.endPage = number
-                        if (stripper.getText(doc).contains(query, ignoreCase = true)) pages.add(number)
-                    }
-                }
+                val found = PdfTextInspector.search(source, query)
                 runOnUiThread {
-                    statusText.text = "Found '$query' on ${pages.size} page(s)"
-                    if (pages.isEmpty()) showMessage("No searchable text found. Scanned PDFs may need OCR.")
-                    else AlertDialog.Builder(this).setTitle("Matches for '$query'")
-                        .setItems(pages.map { "Page $it" }.toTypedArray()) { _, index ->
-                            selectPage(pages[index] - 1)
-                        }.setNegativeButton("Close", null).show()
+                    if (originalFile != source) return@runOnUiThread
+                    searchQuery = query
+                    searchMatches = found
+                    searchIndex = if (found.isNotEmpty()) 0 else -1
+                    searchBar.visibility = if (found.isNotEmpty()) View.VISIBLE else View.GONE
+                    searchLabel.text = if (found.isEmpty()) "No matches" else "'$query' · 1 / ${found.size}"
+                    if (found.isEmpty()) {
+                        pageView.searchHits = emptyList()
+                        pageView.activeSearchHit = null
+                        statusText.text = "No searchable matches for '$query'"
+                        showMessage("No matches. Scanned pages need OCR.")
+                    } else {
+                        statusText.text = "Found ${found.size} occurrence(s). Use ‹ and › to move one by one."
+                        jumpToSearchHit()
+                    }
                 }
             } catch (ex: Exception) {
                 runOnUiThread { showMessage("Search failed: ${ex.message}") }
             }
+        }
+    }
+
+    private fun moveSearch(direction: Int) {
+        if (searchMatches.isEmpty()) return
+        searchIndex = (searchIndex + direction + searchMatches.size) % searchMatches.size
+        jumpToSearchHit()
+    }
+
+    private fun jumpToSearchHit() {
+        val hit = searchMatches.getOrNull(searchIndex) ?: return
+        searchLabel.text = "'$searchQuery' · ${searchIndex + 1} / ${searchMatches.size}"
+        if (hit.page != pageIndex) selectPage(hit.page)
+        else updateSearchHighlights(focus = true)
+    }
+
+    private fun updateSearchHighlights(focus: Boolean = false) {
+        pageView.searchHits = searchMatches.filter { it.page == pageIndex }
+        val chosen = searchMatches.getOrNull(searchIndex)?.takeIf { it.page == pageIndex }
+        pageView.activeSearchHit = chosen
+        if (focus && chosen != null) pageView.focusOnSearchMatch(chosen)
+    }
+
+    private fun clearSearch() {
+        searchMatches = emptyList()
+        searchIndex = -1
+        searchQuery = ""
+        if (::searchBar.isInitialized) searchBar.visibility = View.GONE
+        if (::pageView.isInitialized) {
+            pageView.searchHits = emptyList()
+            pageView.activeSearchHit = null
         }
     }
 
@@ -545,18 +630,47 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun shareLastSaved() {
-        val uri = lastSavedUri
-        if (uri == null) {
-            showMessage("Use Save as first, then Share")
-            return
+    /** Always export a NEW copy with every current mark and form edit included. */
+    private fun sharePdfWithEdits() {
+        val source = originalFile ?: return
+        if (!ensureOpen()) return
+        val currentMarks = edits.toList()
+        val currentForms = formValues.toMap()
+        val shareStem = fileName.substringBeforeLast('.', fileName)
+            .replace(Regex("[^A-Za-z0-9_-]"), "_").take(30).ifBlank { "document" }
+        statusText.text = "Preparing edited PDF to share…"
+        io.execute {
+            try {
+                val directory = File(cacheDir, "shared").apply { mkdirs() }
+                val exported = File.createTempFile("${shareStem}_edited_", ".pdf", directory)
+                try {
+                    exported.outputStream().use { out ->
+                        PdfExporter.save(source, out, currentMarks, currentForms)
+                    }
+                } catch (ex: Exception) {
+                    exported.delete()
+                    throw ex
+                }
+                val sharedUri = FileProvider.getUriForFile(
+                    this, "$packageName.sharedfiles", exported)
+                runOnUiThread {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/pdf"
+                        putExtra(Intent.EXTRA_STREAM, sharedUri)
+                        clipData = ClipData.newUri(contentResolver, "Edited PDF", sharedUri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    try {
+                        startActivity(Intent.createChooser(intent, "Share edited PDF"))
+                        statusText.text = "Sharing a PDF copy with ${currentMarks.size} edit(s) included"
+                    } catch (ex: Exception) {
+                        showMessage("Unable to share PDF: ${ex.message}")
+                    }
+                }
+            } catch (ex: Exception) {
+                runOnUiThread { showMessage("Export for sharing failed: ${ex.message}") }
+            }
         }
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/pdf"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        startActivity(Intent.createChooser(intent, "Share PDF"))
     }
 
     /** The font assistant runs completely on-device until the user explicitly requests a font. */
@@ -565,7 +679,7 @@ class MainActivity : Activity() {
         if (source == null || !ensureOpen()) return
         val selectedPage = pageIndex
         if (textHitsPage == selectedPage) {
-            setTool(EditorTool.EDIT, "Tap any searchable text to replace it visually")
+            setTool(EditorTool.EDIT, "Tap a searchable word to replace it in the same position")
             return
         }
         statusText.text = "Inspecting selectable text and fonts…"
@@ -579,7 +693,7 @@ class MainActivity : Activity() {
                     if (found.isEmpty()) {
                         statusText.text = "No editable text found (scans need OCR; rotated text unsupported)"
                         showMessage("No horizontal searchable text on this page")
-                    } else setTool(EditorTool.EDIT, "${found.size} text segment(s): tap words to edit")
+                    } else setTool(EditorTool.EDIT, "${found.size} selectable word(s): tap a word to edit")
                 }
             } catch (e: Exception) {
                 runOnUiThread { showMessage("Text inspection failed: ${e.message}") }
@@ -600,7 +714,13 @@ class MainActivity : Activity() {
         showExistingTextDialog(hit)
     }
 
-    private fun showExistingTextDialog(hit: PdfTextHit, initial: String = hit.text) {
+    private fun existingReplacement(hit: PdfTextHit): String? =
+        edits.filterIsInstance<PdfMark.Replacement>().lastOrNull { edit ->
+            edit.page == pageIndex && abs(edit.x - max(0f, hit.x - 1f)) < 2f &&
+                abs(edit.y - max(0f, hit.y - 1f)) < 2f
+        }?.newText
+
+    private fun showExistingTextDialog(hit: PdfTextHit, initial: String = existingReplacement(hit) ?: hit.text) {
         val suggestion = FontMatchAssistant.suggest(hit.fontName)
         val cachedFont = FontMatchAssistant.cached(this, suggestion.suggested)
         val input = EditText(this).apply {
@@ -627,13 +747,14 @@ class MainActivity : Activity() {
             .setTitle("Edit existing text")
             .setView(panel)
             .setPositiveButton("Apply") { _, _ ->
-                val text = input.text.toString().trim()
+                val text = input.text.toString().trim().replace('\n', ' ')
                 if (text.isEmpty()) { showMessage("Empty text isn't supported; use Cover instead"); return@setPositiveButton }
-                addEdit(PdfMark.Replacement(pageIndex, hit.x, hit.y,
-                    max(hit.width + 8f, text.length * hit.fontSize * 0.6f),
-                    max(hit.height + 3f, hit.fontSize * 1.4f), hit.text,
-                    text, hit.fontSize.coerceIn(6f, 72f), hit.fontName, cachedFont?.absolutePath))
-                setTool(EditorTool.VIEW, "Text visually replaced. Save as to export")
+                addEdit(PdfMark.Replacement(pageIndex,
+                    max(0f, hit.x - 1f), max(0f, hit.y - 1f),
+                    hit.width + 2f, hit.height + 2f, hit.baselineY,
+                    hit.text, text, hit.fontSize.coerceIn(6f, 72f), hit.fontName,
+                    cachedFont?.absolutePath))
+                setTool(EditorTool.VIEW, "Word replaced in place. Save or Share to export the PDF")
             }
             .setNeutralButton("Get matched font", null)
             .setNegativeButton("Cancel", null)
@@ -743,26 +864,71 @@ class MainActivity : Activity() {
 
     private fun captureSignature() {
         if (!ensureOpen()) return
+        val saved = SignatureLibrary.list(this)
+        if (saved.isEmpty()) {
+            drawNewSignature()
+            return
+        }
+        val options = saved.map { "Use ${it.name}" } + "Draw a new signature"
+        AlertDialog.Builder(this)
+            .setTitle("Choose signature")
+            .setItems(options.toTypedArray()) { _, which ->
+                if (which == saved.size) drawNewSignature()
+                else {
+                    pendingSignature = saved[which].strokes
+                    setTool(EditorTool.SIGN, "Tap anywhere on the PDF to place ${saved[which].name}")
+                }
+            }
+            .setNeutralButton("Manage saved") { _, _ -> manageSavedSignatures() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun drawNewSignature() {
         val pad = SignaturePad(this)
+        val remember = CheckBox(this).apply {
+            text = "Save to reuse in other PDFs (only on this device)"
+            isChecked = true
+        }
         val frame = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
             addView(pad, LinearLayout.LayoutParams(-1, dp(190)))
+            addView(remember)
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Draw your signature")
+            .setTitle("Draw new signature")
             .setMessage("Sign with your finger, then tap Place")
             .setView(frame)
             .setPositiveButton("Place") { _, _ ->
                 val strokes = pad.signature()
                 if (strokes.isEmpty()) { showMessage("Draw a signature first"); return@setPositiveButton }
+                if (remember.isChecked) {
+                    try { SignatureLibrary.add(this, strokes) }
+                    catch (ex: Exception) { showMessage(ex.message ?: "Could not store signature") }
+                }
                 pendingSignature = strokes
-                setTool(EditorTool.SIGN, "Tap the PDF where the signature should appear")
+                setTool(EditorTool.SIGN, "Tap the PDF to place the signature")
             }
             .setNegativeButton("Cancel", null)
             .setNeutralButton("Clear", null)
             .create()
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { pad.reset() }
+    }
+
+    private fun manageSavedSignatures() {
+        val saved = SignatureLibrary.list(this)
+        if (saved.isEmpty()) { showMessage("No saved signatures yet. Use Sign → Draw new."); return }
+        AlertDialog.Builder(this).setTitle("Delete a saved signature")
+            .setItems(saved.map { it.name }.toTypedArray()) { _, index ->
+                AlertDialog.Builder(this).setTitle("Delete ${saved[index].name}?")
+                    .setMessage("Only the stored template will be deleted. Signatures already placed in PDFs remain.")
+                    .setPositiveButton("Delete") { _, _ ->
+                        SignatureLibrary.remove(this, index)
+                        showMessage("Saved signature deleted")
+                    }.setNegativeButton("Keep", null).show()
+            }.setNegativeButton("Cancel", null).show()
     }
 
     private fun placeItem(x: Float, y: Float) {

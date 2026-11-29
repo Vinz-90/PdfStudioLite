@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.pdfstudiolite"
         minSdk = 23
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3-beta"
+        versionCode = 4
+        versionName = "0.4-beta"
     }
 
     compileOptions {
@@ -24,4 +24,5 @@ android {
 
 dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("androidx.core:core:1.13.1")
 }
