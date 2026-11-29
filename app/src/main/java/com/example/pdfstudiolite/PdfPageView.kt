@@ -29,6 +29,16 @@ class PdfPageView(context: Context) : View(context) {
 
     var onPlace: ((Float, Float) -> Unit)? = null
     var onSelectText: ((Float, Float) -> Unit)? = null
+    /** In Select mode, a tap edits an existing annotation, a drag moves it. */
+    var onSelectMark: ((PdfMark) -> Unit)? = null
+    var onMoveMark: ((PdfMark, PdfMark) -> Unit)? = null
+    var selectedMark: PdfMark? = null
+        set(value) { field = value; invalidate() }
+    private var movingOriginal: PdfMark? = null
+    private var movePreview: PdfMark? = null
+    private var gestureMoved = false
+    private var touchDownX = 0f
+    private var touchDownY = 0f
     private val fontCache = mutableMapOf<String, android.graphics.Typeface>()
     var onCover: ((Float, Float, Float, Float) -> Unit)? = null
     var onHighlight: ((Float, Float, Float, Float) -> Unit)? = null
@@ -77,6 +87,9 @@ class PdfPageView(context: Context) : View(context) {
         if (previous !== bitmap) previous?.recycle()
         paperWidth = pdfWidth
         paperHeight = pdfHeight
+        selectedMark = null
+        movingOriginal = null
+        movePreview = null
         zoom = 1f
         panX = 0f
         panY = 0f
@@ -142,7 +155,18 @@ class PdfPageView(context: Context) : View(context) {
 
         canvas.save()
         canvas.clipRect(left, top, right, bottom)
-        marks.forEach { drawMark(canvas, it) }
+        marks.forEach { if (it !== movingOriginal) drawMark(canvas, it) }
+        movePreview?.let { drawMark(canvas, it) }
+        if (tool == EditorTool.EDIT) selectedMark?.let { mark ->
+            val r = markBox(mark)
+            val density = resources.displayMetrics.density
+            ink.color = Color.rgb(14, 116, 144)
+            ink.strokeWidth = 2f * density
+            val touchRect = RectF(px(r.left), py(r.top), px(r.right), py(r.bottom))
+            canvas.drawRoundRect(touchRect, 3f * density, 3f * density, ink)
+            paint.color = Color.rgb(14, 116, 144)
+            canvas.drawCircle(touchRect.right, touchRect.bottom, 5f * density, paint)
+        }
         searchHits.forEach { hit ->
             val selected = hit == activeSearchHit
             paint.color = if (selected) Color.argb(125, 255, 151, 33)
@@ -193,7 +217,7 @@ class PdfPageView(context: Context) : View(context) {
                 canvas.drawRect(px(mark.x), py(mark.y), px(mark.x + mark.width),
                     py(mark.y + mark.height), paint)
                 textPaint.color = mark.color
-                textPaint.textSize = mark.fontSize * scale()
+                textPaint.textSize = min(mark.fontSize, mark.height * 0.83f) * scale()
                 textPaint.typeface = mark.fontPath?.let { path ->
                     fontCache.getOrPut(path) {
                         try { android.graphics.Typeface.createFromFile(path) }
@@ -205,9 +229,10 @@ class PdfPageView(context: Context) : View(context) {
                 val naturalWidth = textPaint.measureText(oneLine)
                 if (naturalWidth > limit) textPaint.textSize *= limit / naturalWidth
                 canvas.save()
-                canvas.clipRect(px(mark.x), py(mark.y), px(mark.x + mark.width),
-                    py(mark.y + mark.height))
-                canvas.drawText(oneLine, px(mark.x + 1f), py(mark.baselineY), textPaint)
+                canvas.clipRect(px(mark.textX), py(mark.textY),
+                    px(mark.textX + mark.width), py(mark.textY + mark.height))
+                canvas.drawText(oneLine, px(mark.textX + 1f),
+                    py(mark.textY + min(mark.height - 0.7f, mark.height * 0.80f)), textPaint)
                 canvas.restore()
             }
             is PdfMark.Whiteout -> {
@@ -224,6 +249,56 @@ class PdfPageView(context: Context) : View(context) {
                     PointF(mark.x + p.x * mark.width, mark.y + p.y * mark.height)
                 }, 2.6f)
             }
+        }
+    }
+
+
+    /** Annotation bounds are expressed in PDF points, not screen pixels. */
+    private fun markBox(mark: PdfMark): RectF = when (mark) {
+        is PdfMark.Text -> {
+            val measure = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = mark.fontSize
+                typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
+            }
+            val lines = mark.text.split('\n')
+            val w = max(16f, lines.maxOfOrNull { measure.measureText(it) } ?: 16f)
+            RectF(mark.x, mark.y, mark.x + w + 3f,
+                mark.y + mark.fontSize * (1.25f + (lines.size - 1) * 1.4f))
+        }
+        is PdfMark.Replacement -> RectF(mark.textX, mark.textY,
+            mark.textX + mark.width, mark.textY + mark.height)
+        is PdfMark.Signature -> RectF(mark.x, mark.y, mark.x + mark.width, mark.y + mark.height)
+        is PdfMark.Whiteout -> RectF(mark.x, mark.y, mark.x + mark.width, mark.y + mark.height)
+        is PdfMark.Highlight -> RectF(mark.x, mark.y, mark.x + mark.width, mark.y + mark.height)
+        is PdfMark.Ink -> {
+            val xs = mark.points.map { it.x }
+            val ys = mark.points.map { it.y }
+            RectF((xs.minOrNull() ?: 0f) - 4f, (ys.minOrNull() ?: 0f) - 4f,
+                (xs.maxOrNull() ?: 0f) + 4f, (ys.maxOrNull() ?: 0f) + 4f)
+        }
+    }
+
+    private fun hitMark(point: PointF): PdfMark? {
+        val margin = 6f / zoom
+        return marks.asReversed().firstOrNull { mark ->
+            if (mark !is PdfMark.Text && mark !is PdfMark.Replacement && mark !is PdfMark.Signature) return@firstOrNull false
+            val box = markBox(mark)
+            point.x in (box.left - margin)..(box.right + margin) &&
+                point.y in (box.top - margin)..(box.bottom + margin)
+        }
+    }
+
+    private fun moveMark(mark: PdfMark, dx: Float, dy: Float): PdfMark {
+        fun boundX(x: Float, maxWidth: Float): Float = (x + dx).coerceIn(0f, max(0f, paperWidth - maxWidth))
+        fun boundY(y: Float, maxHeight: Float): Float = (y + dy).coerceIn(0f, max(0f, paperHeight - maxHeight))
+        val box = markBox(mark)
+        return when (mark) {
+            is PdfMark.Text -> mark.copy(x = boundX(mark.x, box.width()), y = boundY(mark.y, box.height()))
+            // Move only the new text. Keep the original covered at its source location.
+            is PdfMark.Replacement -> mark.copy(
+                textX = boundX(mark.textX, mark.width), textY = boundY(mark.textY, mark.height))
+            is PdfMark.Signature -> mark.copy(x = boundX(mark.x, mark.width), y = boundY(mark.y, mark.height))
+            else -> mark
         }
     }
 
@@ -254,6 +329,14 @@ class PdfPageView(context: Context) : View(context) {
                 if (!withinPaper(event.x, event.y)) return true
                 val p = pagePoint(event.x, event.y)
                 startPoint = p
+                if (tool == EditorTool.EDIT) {
+                    touchDownX = event.x
+                    touchDownY = event.y
+                    gestureMoved = false
+                    movingOriginal = hitMark(p)
+                    movePreview = movingOriginal
+                    selectedMark = movingOriginal
+                }
                 if (tool == EditorTool.DRAW) { draftInk.clear(); draftInk.add(p) }
                 if (tool == EditorTool.COVER || tool == EditorTool.HIGHLIGHT) draftBox = RectF(p.x, p.y, p.x, p.y)
                 parent?.requestDisallowInterceptTouchEvent(true)
@@ -262,6 +345,17 @@ class PdfPageView(context: Context) : View(context) {
                 val p = pagePoint(event.x, event.y)
                 if (startPoint != null) {
                     when (tool) {
+                        EditorTool.EDIT -> movingOriginal?.let { original ->
+                            val dragged = kotlin.math.hypot(
+                                (event.x - touchDownX).toDouble(),
+                                (event.y - touchDownY).toDouble()) > 7.0 * resources.displayMetrics.density
+                            if (dragged) gestureMoved = true
+                            if (gestureMoved) {
+                                val start = startPoint!!
+                                movePreview = moveMark(original, p.x - start.x, p.y - start.y)
+                                selectedMark = movePreview
+                            }
+                        }
                         EditorTool.DRAW -> draftInk.add(p)
                         EditorTool.COVER, EditorTool.HIGHLIGHT -> draftBox = RectF(
                             min(startPoint!!.x, p.x), min(startPoint!!.y, p.y),
@@ -277,7 +371,17 @@ class PdfPageView(context: Context) : View(context) {
                 if (startPoint != null) {
                     when (tool) {
                         EditorTool.TEXT, EditorTool.SIGN -> onPlace?.invoke(p.x, p.y)
-                        EditorTool.EDIT -> onSelectText?.invoke(p.x, p.y)
+                        EditorTool.EDIT -> {
+                            val source = movingOriginal
+                            if (source != null) {
+                                if (gestureMoved && movePreview != null) {
+                                    onMoveMark?.invoke(source, movePreview!!)
+                                } else {
+                                    selectedMark = source
+                                    onSelectMark?.invoke(source)
+                                }
+                            } else onSelectText?.invoke(p.x, p.y)
+                        }
                         EditorTool.COVER -> draftBox?.let { box ->
                             if (box.width() > 2f && box.height() > 2f)
                                 onCover?.invoke(box.left, box.top, box.width(), box.height())
@@ -296,11 +400,15 @@ class PdfPageView(context: Context) : View(context) {
                 draftInk.clear()
                 draftBox = null
                 startPoint = null
+                movingOriginal = null
+                movePreview = null
+                gestureMoved = false
                 parent?.requestDisallowInterceptTouchEvent(false)
                 invalidate()
             }
             MotionEvent.ACTION_CANCEL -> {
                 draftInk.clear(); draftBox = null; startPoint = null
+                movingOriginal = null; movePreview = null; gestureMoved = false
                 parent?.requestDisallowInterceptTouchEvent(false)
                 invalidate()
             }

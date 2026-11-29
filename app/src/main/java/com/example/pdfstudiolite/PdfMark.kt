@@ -30,7 +30,10 @@ sealed interface PdfMark {
         val fontSize: Float,
         val fontName: String,
         val fontPath: String? = null,
-        val color: Int = Color.rgb(15, 23, 42)
+        val color: Int = Color.rgb(15, 23, 42),
+        /** Movable edited text location; original source cover always remains at x/y. */
+        val textX: Float = x,
+        val textY: Float = y
     ) : PdfMark
 
     /** Covers content visually; this is NOT secure redaction. */

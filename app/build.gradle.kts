@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.pdfstudiolite"
         minSdk = 23
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4-beta"
+        versionCode = 5
+        versionName = "0.5-beta"
     }
 
     compileOptions {

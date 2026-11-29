@@ -1,41 +1,19 @@
-# PDF Studio for Android — v0.4 beta source
+# PDF Studio for Android — v0.5 beta source
 
-An Android PDF reader and visual annotator written in Kotlin with Android `PdfRenderer` and PdfBox-Android. The project includes a GitHub Actions workflow that **can build** a debug APK. No compiled APK is included in this source archive; source compilation and real-device testing remain to be done.
+A native offline-capable PDF reader and visual editor written in Kotlin. This Android Studio / GitHub Actions project includes source code, **not** a prebuilt APK.
 
 ## Features
 
-- Open local PDF documents with Android's document picker, page navigation, pinch zoom and panning.
-- Add text, handwritten ink, highlights, visual covers and handwritten signatures.
-- Tap searchable individual words to visually replace them in their original on-page position. Best-effort font detection with optional open-license font download (no PDF upload).
-- Search for matching text and highlight each found occurrence on-screen, with Previous / Next / close controls. The active hit is outlined and brought into view.
-- Use a fixed, non-scrolling 5-mode toolbar; other tools are in the Tools menu.
-- Sign with a new handwritten signature or reuse any saved template. Store up to 12 templates in app-private preferences; delete them via Tools.
-- Save a PDF copy that includes edits, print the edited PDF, or **Share** an automatically exported copy with edits (no prior save required).
-- Open blank PDFs and fill basic text AcroForm fields.
+Open, read, zoom, navigate, search/highlight individual PDF matches, add editable/drag-and-drop text, visually replace original searchable text, move replacement text independently of the source cover, fill PDF text form fields, highlight, cover, draw, save/share an edited copy, Android print dialog, saved/reusable hand-drawn signatures, plus optional permissioned downloads of open-license font substitutes.
 
-## Building your APK
+The main bottom tool dock is fixed, with no sideways scrolling. The header reads **PDF Studio v0.5** so you can check which APK is actually installed.
 
-Read [BUILD_APK.md](BUILD_APK.md). The workflow is at `.github/workflows/android.yml` and produces an artifact named `PDF-Studio-Android-APK` containing `app-debug.apk` after a successful GitHub Actions run.
+**This is not a true content-stream editor or secure redactor.** The text under a white cover still exists in the PDF. Signatures are visual drawings, not cryptographically verified digital signatures. Scanned text requires OCR (not included). Exact font/layout matching varies per PDF.
 
-This is **not** an official Adobe product. Build requirements: Android SDK 35, Java 17, Gradle 8.11.1; project uses Android Gradle Plugin 8.9.2, Kotlin 2.1.20. Minimum supported Android is 6.0 (API 23).
+## Get an APK
 
-## Warning about PDF text and privacy
+The `.github/workflows/android.yml` builds a debug APK in GitHub Actions. On your repository: upload the **contents** of this project's `PdfStudioLite` folder to the repository root (not an extra nested folder); commit to `main`; go to **Actions → Build Android test APK → latest run → Artifacts → PDF-Studio-Android-APK**. Extract `app-debug.apk`. See `BUILD_APK.md` for detailed notes.
 
-**Edit text and Cover are visual overlays, not true deletion/redaction.** The original words remain under the added white rectangle, and may remain searchable and extractable. Do not use them to remove passwords, financial records, ID numbers or other sensitive text. The app does not implement OCR for scanned pages, a full PDF content-stream text editor, or certified digital signatures. Font mapping and text geometry may be imperfect in complex files. Search highlighters are UI-only and are not included in the export.
+To verify you upgraded successfully, launch the APK and confirm **PDF Studio v0.5** appears in its header. If an older app is still open, check the package/version in Android Settings.
 
-PDF files stay on the device unless you choose to share them. Optionally downloaded fonts use an external network connection only with your consent. Handwritten signature templates are stored privately on the device and can be deleted from Tools.
-
-## Source map
-
-- `MainActivity.kt` — UI, PDF opening, editing, searching, signatures, save/print/share.
-- `PdfPageView.kt` — page preview, gestures, editable marks, temporary search highlights.
-- `PdfTextInspector.kt` — searchable word and match geometry.
-- `PdfMark.kt` — editable overlay models.
-- `PdfExporter.kt` — exports all edits into a PDF copy.
-- `SignatureLibrary.kt` — locally saved signatures.
-- `FontMatchAssistant.kt` — best-effort font suggestions and consented downloads.
-- `PdfPrinter.kt` — Android printing.
-- `app/src/main/res/xml/shared_file_paths.xml` — narrowed secure share cache path.
-- `.github/workflows/android.yml` — automated debug APK build.
-
-See [WHAT_IS_NEW_v0.4.md](WHAT_IS_NEW_v0.4.md) for a full feature description and manual testing checklist.
+See `WHAT_IS_NEW_v0.5.md` for test steps.

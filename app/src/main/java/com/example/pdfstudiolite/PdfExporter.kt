@@ -128,13 +128,16 @@ object PdfExporter {
                 textSize = mark.fontSize * ratio
             }
             val singleLine = mark.newText.replace('\n', ' ').take(300)
+            // Match the on-screen preview: fit to line height, then fit width.
+            paint.textSize = kotlin.math.min(paint.textSize, mark.height * ratio * 0.83f)
             val maxWidth = max(1f, (mark.width - 2f) * ratio)
             val natural = paint.measureText(singleLine)
             if (natural > maxWidth) paint.textSize *= maxWidth / natural
             val canvas = Canvas(bmp)
-            canvas.drawText(singleLine, ratio, (mark.baselineY - mark.y) * ratio, paint)
+            val baseline = kotlin.math.min(mark.height - 0.7f, mark.height * 0.80f) * ratio
+            canvas.drawText(singleLine, ratio, baseline, paint)
             val image = LosslessFactory.createFromImage(document, bmp)
-            cs.drawImage(image, offsetX + mark.x, top - mark.y - mark.height,
+            cs.drawImage(image, offsetX + mark.textX, top - mark.textY - mark.height,
                 mark.width, mark.height)
         } finally {
             bmp.recycle()

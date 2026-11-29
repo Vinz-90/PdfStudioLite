@@ -39,7 +39,9 @@ import kotlin.math.abs
 class MainActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private val edits = mutableListOf<PdfMark>()
-    private val undone = mutableListOf<PdfMark>()
+    // Whole-document edit history is needed to undo moving or modifying existing marks.
+    private val undoHistory = ArrayDeque<List<PdfMark>>()
+    private val redoHistory = ArrayDeque<List<PdfMark>>()
     private val formValues = linkedMapOf<String, String>()
     private var lastSavedUri: Uri? = null
     private var renderer: PdfRenderer? = null
@@ -109,7 +111,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.rgb(8, 47, 73))
         }
         val heading = TextView(this).apply {
-            text = "PDF Studio"
+            text = "PDF Studio v0.5"
             textSize = 18f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER_VERTICAL
@@ -139,13 +141,12 @@ class MainActivity : Activity() {
             tools.addView(button, LinearLayout.LayoutParams(0, dp(44), 1f))
         }
         tool("View", EditorTool.VIEW) { setTool(EditorTool.VIEW, "Pinch to zoom or drag to pan") }
-        tool("Edit", EditorTool.EDIT) { prepareTextEdit() }
-        tool("Text", EditorTool.TEXT) { askForText() }
+        tool("Select", EditorTool.EDIT) { prepareTextEdit() }
+        tool("+ Text", EditorTool.TEXT) { askForText() }
         tool("Sign", EditorTool.SIGN) { captureSignature() }
-        val toolsMore = newButton("Tools") { showMoreMenu() }.apply { textSize = 12f }
+        val toolsMore = newButton("More", ::showMoreMenu).apply { textSize = 12f }
         tools.addView(toolsMore, LinearLayout.LayoutParams(0, dp(44), 1f))
-        root.addView(tools)
-
+        // The dock is anchored BELOW the document; no horizontal scroll is used.
         statusText = TextView(this).apply {
             text = "Choose Open to select a PDF."
             textSize = 12f
@@ -180,6 +181,8 @@ class MainActivity : Activity() {
         pageView = PdfPageView(this).apply {
             onPlace = { x, y -> placeItem(x, y) }
             onSelectText = { x, y -> selectExistingText(x, y) }
+            onSelectMark = { mark -> showMarkEditor(mark) }
+            onMoveMark = { old, moved -> updateMark(old, moved, "Text moved. Tap to edit or drag again.") }
             onCover = { x, y, w, h -> addEdit(PdfMark.Whiteout(pageIndex, x, y, w, h)) }
             onHighlight = { x, y, w, h -> addEdit(PdfMark.Highlight(pageIndex, x, y, w, h)) }
             onDrawInk = { points -> addEdit(PdfMark.Ink(pageIndex, points, penColor, penWidth)) }
@@ -202,6 +205,7 @@ class MainActivity : Activity() {
         pager.addView(pageText, LinearLayout.LayoutParams(0, dp(48), 1f))
         pager.addView(nextButton)
         root.addView(pager)
+        root.addView(tools)
         updateButtons()
     }
 
@@ -318,7 +322,8 @@ class MainActivity : Activity() {
             pageIndex = 0
             pageCount = count
             edits.clear()
-            undone.clear()
+            undoHistory.clear()
+            redoHistory.clear()
             formValues.clear()
             lastSavedUri = null
             pendingText = null
@@ -356,7 +361,8 @@ class MainActivity : Activity() {
         pageIndex = next
         textHitsPage = -1
         textHits = emptyList()
-        if (pageView.tool == EditorTool.EDIT) setTool(EditorTool.VIEW, "Select Edit text to inspect this page")
+        pageView.selectedMark = null
+        // Select mode can operate on added text even when a page has no selectable original text.
         updateButtons()
         renderPage(next)
     }
@@ -398,34 +404,126 @@ class MainActivity : Activity() {
 
     private fun refreshEdits() { pageView.marks = edits.filter { it.page == pageIndex } }
 
+    private fun saveUndoState() {
+        if (undoHistory.size >= 60) undoHistory.removeFirst()
+        undoHistory.addLast(edits.toList())
+        redoHistory.clear()
+    }
+
     private fun addEdit(edit: PdfMark) {
-        // A second edit to the same word replaces the prior overlay; do not stack copies.
+        saveUndoState()
+        // Selecting the same source word twice must update it, never stack overlays.
         if (edit is PdfMark.Replacement) edits.removeAll { previous ->
             previous is PdfMark.Replacement && previous.page == edit.page &&
                 abs(previous.x - edit.x) < 2f && abs(previous.y - edit.y) < 2f
         }
         edits.add(edit)
-        undone.clear()
         refreshEdits()
-        statusText.text = "$fileName • ${edits.size} change(s) • Save as to export"
+        statusText.text = "$fileName • ${edits.size} change(s) • Save or Share to export"
+    }
+
+    private fun updateMark(old: PdfMark, modified: PdfMark, message: String) {
+        val index = edits.indexOfFirst { it === old }
+        if (index < 0 || old == modified) return
+        saveUndoState()
+        edits[index] = modified
+        refreshEdits()
+        pageView.selectedMark = modified
+        statusText.text = message
+    }
+
+    private fun deleteMark(mark: PdfMark) {
+        val index = edits.indexOfFirst { it === mark }
+        if (index < 0) return
+        saveUndoState()
+        edits.removeAt(index)
+        pageView.selectedMark = null
+        refreshEdits()
+        statusText.text = "Annotation deleted. Save or Share to export."
     }
 
     private fun undo() {
-        val last = edits.indexOfLast { it.page == pageIndex }
-        if (last >= 0) {
-            undone.add(edits.removeAt(last))
-            refreshEdits()
-            statusText.text = "Undid last change on this page"
-        } else showMessage("Nothing to undo on this page")
+        if (undoHistory.isEmpty()) {
+            showMessage("Nothing to undo")
+            return
+        }
+        redoHistory.addLast(edits.toList())
+        val previous = undoHistory.removeLast()
+        edits.clear()
+        edits.addAll(previous)
+        pageView.selectedMark = null
+        refreshEdits()
+        statusText.text = "Undid last change"
     }
 
     private fun redo() {
-        val last = undone.indexOfLast { it.page == pageIndex }
-        if (last >= 0) {
-            edits.add(undone.removeAt(last))
-            refreshEdits()
-            statusText.text = "Restored the edit on this page"
-        } else showMessage("Nothing to redo on this page")
+        if (redoHistory.isEmpty()) {
+            showMessage("Nothing to redo")
+            return
+        }
+        undoHistory.addLast(edits.toList())
+        val next = redoHistory.removeLast()
+        edits.clear()
+        edits.addAll(next)
+        pageView.selectedMark = null
+        refreshEdits()
+        statusText.text = "Restored change"
+    }
+
+    /** All placed/modified marks can be selected again without creating another overlay. */
+    private fun showMarkEditor(mark: PdfMark) {
+        if (mark !is PdfMark.Text && mark !is PdfMark.Replacement) {
+            if (mark is PdfMark.Signature) {
+                AlertDialog.Builder(this).setTitle("Placed signature")
+                    .setMessage("Drag the signature to move it, or delete this placement. Saved signature templates remain available.")
+                    .setPositiveButton("OK", null)
+                    .setNeutralButton("Delete") { _, _ -> deleteMark(mark) }
+                    .show()
+            }
+            return
+        }
+        val currentText = if (mark is PdfMark.Text) mark.text else (mark as PdfMark.Replacement).newText
+        val currentSize = if (mark is PdfMark.Text) mark.fontSize else (mark as PdfMark.Replacement).fontSize
+        val input = EditText(this).apply {
+            setText(currentText)
+            selectAll()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        val size = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(currentSize.toInt().toString())
+            hint = "Font size (pt)"
+        }
+        val instructions = TextView(this).apply {
+            text = "Change text and tap Apply. To move, close this dialog and drag the selected text directly on the PDF. " +
+                (if (mark is PdfMark.Replacement) "The original text stays visually covered at its original location." else "")
+            textSize = 13f
+            setPadding(dp(3), dp(4), dp(3), dp(12))
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            addView(instructions)
+            addView(input)
+            addView(size)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (mark is PdfMark.Text) "Edit added text" else "Edit replacement text")
+            .setView(panel)
+            .setPositiveButton("Apply") { _, _ ->
+                val content = input.text.toString().trim()
+                if (content.isBlank()) { showMessage("Use Remove to delete this text"); return@setPositiveButton }
+                val textSize = (size.text.toString().toFloatOrNull() ?: currentSize).coerceIn(5f, 96f)
+                val updated = when (mark) {
+                    is PdfMark.Text -> mark.copy(text = content, fontSize = textSize)
+                    is PdfMark.Replacement -> mark.copy(newText = content.replace('\n', ' '), fontSize = textSize)
+                    else -> mark
+                }
+                updateMark(mark, updated, "Text updated. Drag it to move or tap to edit again.")
+            }
+            .setNeutralButton("Remove") { _, _ -> deleteMark(mark) }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showMoreMenu() {
@@ -434,7 +532,7 @@ class MainActivity : Activity() {
             "Undo", "Redo", "Zoom in", "Zoom out", "Print PDF",
             "New blank PDF", "Go to page", "Fill text form fields",
             "Pen and text color", "Pen thickness", "Saved signatures",
-            "Font matching help", "About and limitations"
+            "Font matching help", "Align source cover (if text duplicates)", "About and limitations"
         )
         AlertDialog.Builder(this).setTitle("PDF Studio tools")
             .setItems(choices) { _, chosen ->
@@ -455,13 +553,14 @@ class MainActivity : Activity() {
                     13 -> chooseThickness()
                     14 -> manageSavedSignatures()
                     15 -> AlertDialog.Builder(this).setTitle("Font matching")
-                        .setMessage("Select Edit, tap a word in a searchable PDF and the font assistant " +
+                        .setMessage("Choose Select, then tap a word in a searchable PDF and the font assistant " +
                             "will read font metadata and suggest a legal open-source match. " +
                             "A font is downloaded only with your consent. " +
                             "Scanned pages need OCR. Editing is a visual replacement, not secure removal.")
                         .setPositiveButton("OK", null).show()
-                    16 -> AlertDialog.Builder(this).setTitle("About PDF Studio")
-                        .setMessage("Visual text replacement, highlighting, drawing, handwritten signatures, printing, " +
+                    16 -> alignSelectedSourceCover()
+                    17 -> AlertDialog.Builder(this).setTitle("About PDF Studio")
+                        .setMessage("PDF Studio v0.5: Select/drag editable annotations, visual text replacement, highlighting, drawing, handwritten signatures, printing, " +
                             "and exporting a shareable PDF with edits. Search results are temporary and are not exported. " +
                             "Original text remains in the PDF beneath visual replacements, so this is NOT secure " +
                             "redaction or true text-stream editing. Exact font geometry varies by PDF. " +
@@ -469,6 +568,38 @@ class MainActivity : Activity() {
                         .setPositiveButton("OK", null).show()
                 }
             }.show()
+    }
+
+    /** Some PDF encodings report slightly inaccurate word geometry.
+     * These controls move/extend only the source whiteout; replacement text is unaffected.
+     */
+    private fun alignSelectedSourceCover() {
+        val replacement = pageView.selectedMark as? PdfMark.Replacement
+        if (replacement == null) {
+            showMessage("Select a replaced word first, then choose More → Align source cover")
+            return
+        }
+        val options = arrayOf(
+            "Extend white cover upward by 6 pt", "Extend white cover downward by 6 pt",
+            "Move white cover up by 3 pt", "Move white cover down by 3 pt",
+            "Widen white cover to the right by 6 pt", "Move white cover left by 3 pt"
+        )
+        AlertDialog.Builder(this).setTitle("Adjust original text cover")
+            .setMessage("Use these controls only if an original word is still visible. Changes can hide nearby text. Undo reverses each adjustment.")
+            .setItems(options) { _, choice ->
+                val modified = when (choice) {
+                    0 -> replacement.copy(
+                        y = max(0f, replacement.y - 6f),
+                        height = replacement.height + min(6f, replacement.y))
+                    1 -> replacement.copy(height = replacement.height + 6f)
+                    2 -> replacement.copy(y = max(0f, replacement.y - 3f))
+                    3 -> replacement.copy(y = min(pagePdfHeight - 1f, replacement.y + 3f))
+                    4 -> replacement.copy(width = replacement.width + 6f)
+                    else -> replacement.copy(x = max(0f, replacement.x - 3f))
+                }
+                updateMark(replacement, modified, "Source cover adjusted. Check the preview; Undo if needed.")
+            }
+            .setNegativeButton("Cancel", null).show()
     }
 
     private fun chooseColor() {
@@ -678,8 +809,8 @@ class MainActivity : Activity() {
         val source = originalFile
         if (source == null || !ensureOpen()) return
         val selectedPage = pageIndex
+        setTool(EditorTool.EDIT, "Tap to edit an annotation; drag it to move. Tap original PDF text to replace.")
         if (textHitsPage == selectedPage) {
-            setTool(EditorTool.EDIT, "Tap a searchable word to replace it in the same position")
             return
         }
         statusText.text = "Inspecting selectable text and fonts…"
@@ -691,9 +822,8 @@ class MainActivity : Activity() {
                     textHitsPage = selectedPage
                     textHits = found
                     if (found.isEmpty()) {
-                        statusText.text = "No editable text found (scans need OCR; rotated text unsupported)"
-                        showMessage("No horizontal searchable text on this page")
-                    } else setTool(EditorTool.EDIT, "${found.size} selectable word(s): tap a word to edit")
+                        statusText.text = "Select placed text to edit or drag. Original scanned text needs OCR."
+                    } else statusText.text = "${found.size} original words found. Tap to replace; drag existing annotations."
                 }
             } catch (e: Exception) {
                 runOnUiThread { showMessage("Text inspection failed: ${e.message}") }
@@ -711,7 +841,14 @@ class MainActivity : Activity() {
             showMessage("Tap directly on a word or text line")
             return
         }
-        showExistingTextDialog(hit)
+        val sourceOverlay = edits.filterIsInstance<PdfMark.Replacement>().lastOrNull { edit ->
+            edit.page == pageIndex && abs(edit.x - max(0f, hit.x - 1f)) < 2f &&
+                abs(edit.y - max(0f, hit.y - 1f)) < 2f
+        }
+        if (sourceOverlay != null) {
+            pageView.selectedMark = sourceOverlay
+            showMarkEditor(sourceOverlay)
+        } else showExistingTextDialog(hit)
     }
 
     private fun existingReplacement(hit: PdfTextHit): String? =
@@ -749,12 +886,14 @@ class MainActivity : Activity() {
             .setPositiveButton("Apply") { _, _ ->
                 val text = input.text.toString().trim().replace('\n', ' ')
                 if (text.isEmpty()) { showMessage("Empty text isn't supported; use Cover instead"); return@setPositiveButton }
-                addEdit(PdfMark.Replacement(pageIndex,
+                val replacement = PdfMark.Replacement(pageIndex,
                     max(0f, hit.x - 1f), max(0f, hit.y - 1f),
                     hit.width + 2f, hit.height + 2f, hit.baselineY,
                     hit.text, text, hit.fontSize.coerceIn(6f, 72f), hit.fontName,
-                    cachedFont?.absolutePath))
-                setTool(EditorTool.VIEW, "Word replaced in place. Save or Share to export the PDF")
+                    cachedFont?.absolutePath)
+                addEdit(replacement)
+                setTool(EditorTool.EDIT, "Tap replacement to change it; drag to move the new text")
+                pageView.selectedMark = replacement
             }
             .setNeutralButton("Get matched font", null)
             .setNegativeButton("Cancel", null)
@@ -934,17 +1073,21 @@ class MainActivity : Activity() {
     private fun placeItem(x: Float, y: Float) {
         when (pageView.tool) {
             EditorTool.TEXT -> pendingText?.let { (text, size) ->
-                addEdit(PdfMark.Text(pageIndex, x, y, text, size, pageView.penColor))
+                val placed = PdfMark.Text(pageIndex, x, y, text, size, pageView.penColor)
+                addEdit(placed)
                 pendingText = null
-                setTool(EditorTool.VIEW, "Text added. Tap Save as to export the PDF")
+                setTool(EditorTool.EDIT, "Text selected: tap to modify or drag to move")
+                pageView.selectedMark = placed
             }
             EditorTool.SIGN -> pendingSignature?.let { strokes ->
                 val w = min(pagePdfWidth * 0.42f, 250f)
                 val h = w * 0.40f
-                addEdit(PdfMark.Signature(pageIndex, x.coerceAtMost(max(0f, pagePdfWidth - w)),
-                    y.coerceAtMost(max(0f, pagePdfHeight - h)), w, h, strokes))
+                val placed = PdfMark.Signature(pageIndex, x.coerceAtMost(max(0f, pagePdfWidth - w)),
+                    y.coerceAtMost(max(0f, pagePdfHeight - h)), w, h, strokes)
+                addEdit(placed)
                 pendingSignature = null
-                setTool(EditorTool.VIEW, "Signature placed. Tap Save as to export the PDF")
+                setTool(EditorTool.EDIT, "Signature selected: drag to move; tap to delete placement")
+                pageView.selectedMark = placed
             }
             else -> Unit
         }
