@@ -23,6 +23,8 @@ class PdfPageView(context: Context) : View(context) {
         set(value) { field = value; invalidate() }
 
     var onPlace: ((Float, Float) -> Unit)? = null
+    var onSelectText: ((Float, Float) -> Unit)? = null
+    private val fontCache = mutableMapOf<String, android.graphics.Typeface>()
     var onCover: ((Float, Float, Float, Float) -> Unit)? = null
     var onHighlight: ((Float, Float, Float, Float) -> Unit)? = null
     var penColor: Int = Color.rgb(15, 23, 42)
@@ -158,6 +160,21 @@ class PdfPageView(context: Context) : View(context) {
                     canvas.drawText(line, px(mark.x), py(mark.y + mark.fontSize * (1.1f + index * 1.4f)), textPaint)
                 }
             }
+            is PdfMark.Replacement -> {
+                paint.color = Color.WHITE
+                canvas.drawRect(px(mark.x), py(mark.y), px(mark.x + mark.width),
+                    py(mark.y + mark.height), paint)
+                textPaint.color = mark.color
+                textPaint.textSize = mark.fontSize * scale()
+                textPaint.typeface = mark.fontPath?.let { path ->
+                    fontCache.getOrPut(path) {
+                        try { android.graphics.Typeface.createFromFile(path) }
+                        catch (_: Exception) { android.graphics.Typeface.DEFAULT }
+                    }
+                } ?: android.graphics.Typeface.DEFAULT
+                canvas.drawText(mark.newText.take(300), px(mark.x),
+                    py(mark.y + mark.fontSize), textPaint)
+            }
             is PdfMark.Whiteout -> {
                 paint.color = Color.WHITE
                 canvas.drawRect(px(mark.x), py(mark.y), px(mark.x + mark.width), py(mark.y + mark.height), paint)
@@ -225,6 +242,7 @@ class PdfPageView(context: Context) : View(context) {
                 if (startPoint != null) {
                     when (tool) {
                         EditorTool.TEXT, EditorTool.SIGN -> onPlace?.invoke(p.x, p.y)
+                        EditorTool.EDIT -> onSelectText?.invoke(p.x, p.y)
                         EditorTool.COVER -> draftBox?.let { box ->
                             if (box.width() > 2f && box.height() > 2f)
                                 onCover?.invoke(box.left, box.top, box.width(), box.height())

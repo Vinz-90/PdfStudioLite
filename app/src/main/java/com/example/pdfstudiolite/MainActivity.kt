@@ -47,6 +47,8 @@ class MainActivity : Activity() {
     private var pagePdfWidth = 612f
     private var pagePdfHeight = 792f
     private var pendingText: Pair<String, Float>? = null
+    private var textHits: List<PdfTextHit> = emptyList()
+    private var textHitsPage: Int = -1
     private var pendingSignature: List<List<PointF>>? = null
     private lateinit var pageView: PdfPageView
     private lateinit var statusText: TextView
@@ -121,6 +123,7 @@ class MainActivity : Activity() {
         }
         tool("View", EditorTool.VIEW) { setTool(EditorTool.VIEW, "Drag to pan or pinch to zoom") }
         tool("Text", EditorTool.TEXT) { askForText() }
+        tool("Edit text", EditorTool.EDIT) { prepareTextEdit() }
         tool("Sign", EditorTool.SIGN) { captureSignature() }
         tool("Cover", EditorTool.COVER) {
             if (ensureOpen()) setTool(EditorTool.COVER, "Drag over text to hide it visually (not secure redaction)")
@@ -148,6 +151,7 @@ class MainActivity : Activity() {
 
         pageView = PdfPageView(this).apply {
             onPlace = { x, y -> placeItem(x, y) }
+            onSelectText = { x, y -> selectExistingText(x, y) }
             onCover = { x, y, w, h -> addEdit(PdfMark.Whiteout(pageIndex, x, y, w, h)) }
             onHighlight = { x, y, w, h -> addEdit(PdfMark.Highlight(pageIndex, x, y, w, h)) }
             onDrawInk = { points -> addEdit(PdfMark.Ink(pageIndex, points, penColor, penWidth)) }
@@ -286,6 +290,8 @@ class MainActivity : Activity() {
             lastSavedUri = null
             pendingText = null
             pendingSignature = null
+            textHits = emptyList()
+            textHitsPage = -1
             setTool(EditorTool.VIEW, "$fileName • Pinch to zoom, or select a tool to edit")
             renderPage(0)
             if (previousFile != file) previousFile?.delete()
@@ -314,6 +320,9 @@ class MainActivity : Activity() {
     private fun selectPage(next: Int) {
         if (next !in 0 until pageCount || next == pageIndex) return
         pageIndex = next
+        textHitsPage = -1
+        textHits = emptyList()
+        if (pageView.tool == EditorTool.EDIT) setTool(EditorTool.VIEW, "Select Edit text to inspect this page")
         updateButtons()
         renderPage(next)
     }
@@ -383,7 +392,7 @@ class MainActivity : Activity() {
         val choices = arrayOf(
             "New blank PDF", "Search document text", "Go to page",
             "Fill text form fields", "Share last saved PDF", "Pen and text color",
-            "Pen thickness", "About and limitations"
+            "Pen thickness", "Print document", "Font matching help", "About and limitations"
         )
         AlertDialog.Builder(this).setTitle("PDF Studio tools")
             .setItems(choices) { _, chosen ->
@@ -395,10 +404,18 @@ class MainActivity : Activity() {
                     4 -> shareLastSaved()
                     5 -> chooseColor()
                     6 -> chooseThickness()
-                    7 -> AlertDialog.Builder(this).setTitle("About PDF Studio")
+                    7 -> printCurrentDocument()
+                    8 -> AlertDialog.Builder(this).setTitle("Font matching")
+                        .setMessage("Select Edit text, tap text in a searchable PDF, and the font assistant " +
+                            "will read its font name and suggest a legal open-source match. " +
+                            "Choose Get matched font to download it from Google Fonts. " +
+                            "Scanned pages need OCR. Edits are visual overlays, not secure removal.")
+                        .setPositiveButton("OK", null).show()
+                    9 -> AlertDialog.Builder(this).setTitle("About PDF Studio")
                         .setMessage("Offline PDF reading, notes, ink, highlights, handwriting, and text-form filling. " +
                             "Drawn signatures are not verified digital signatures. Cover is not secure redaction. " +
-                            "Text overlays are rendered as images. Some rotated, encrypted, or complex PDFs may be unsupported.")
+                            "Existing PDF text replacement is visual only and not secure redaction; " +
+                            "text overlay and font matching are approximate. Some rotated, encrypted, or complex PDFs may be unsupported.")
                         .setPositiveButton("OK", null).show()
                 }
             }.show()
@@ -540,6 +557,155 @@ class MainActivity : Activity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(Intent.createChooser(intent, "Share PDF"))
+    }
+
+    /** The font assistant runs completely on-device until the user explicitly requests a font. */
+    private fun prepareTextEdit() {
+        val source = originalFile
+        if (source == null || !ensureOpen()) return
+        val selectedPage = pageIndex
+        if (textHitsPage == selectedPage) {
+            setTool(EditorTool.EDIT, "Tap any searchable text to replace it visually")
+            return
+        }
+        statusText.text = "Inspecting selectable text and fonts…"
+        io.execute {
+            try {
+                val found = PdfTextInspector.inspectPage(source, selectedPage)
+                runOnUiThread {
+                    if (pageIndex != selectedPage) return@runOnUiThread
+                    textHitsPage = selectedPage
+                    textHits = found
+                    if (found.isEmpty()) {
+                        statusText.text = "No editable text found (scans need OCR; rotated text unsupported)"
+                        showMessage("No horizontal searchable text on this page")
+                    } else setTool(EditorTool.EDIT, "${found.size} text segment(s): tap words to edit")
+                }
+            } catch (e: Exception) {
+                runOnUiThread { showMessage("Text inspection failed: ${e.message}") }
+            }
+        }
+    }
+
+    private fun selectExistingText(x: Float, y: Float) {
+        if (textHitsPage != pageIndex) { prepareTextEdit(); return }
+        val hit = textHits.firstOrNull { candidate ->
+            x >= candidate.x - 4f && x <= candidate.x + candidate.width + 4f &&
+                y >= candidate.y - 4f && y <= candidate.y + candidate.height + 4f
+        }
+        if (hit == null) {
+            showMessage("Tap directly on a word or text line")
+            return
+        }
+        showExistingTextDialog(hit)
+    }
+
+    private fun showExistingTextDialog(hit: PdfTextHit, initial: String = hit.text) {
+        val suggestion = FontMatchAssistant.suggest(hit.fontName)
+        val cachedFont = FontMatchAssistant.cached(this, suggestion.suggested)
+        val input = EditText(this).apply {
+            setText(initial)
+            selectAll()
+            setSingleLine(false)
+            minLines = 2
+        }
+        val details = TextView(this).apply {
+            text = "Detected: ${hit.fontName} • ~${hit.fontSize.toInt()} pt\n" +
+                "Suggested: ${suggestion.suggested} (${suggestion.description})\n" +
+                (if (cachedFont != null) "Downloaded font ready" else "Font not installed; default fallback will be used") +
+                "\nVisual replacement only. The original text is not removed."
+            textSize = 13f
+            setPadding(dp(4), dp(4), dp(4), dp(14))
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+            addView(details)
+            addView(input)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Edit existing text")
+            .setView(panel)
+            .setPositiveButton("Apply") { _, _ ->
+                val text = input.text.toString().trim()
+                if (text.isEmpty()) { showMessage("Empty text isn't supported; use Cover instead"); return@setPositiveButton }
+                addEdit(PdfMark.Replacement(pageIndex, hit.x, hit.y,
+                    max(hit.width + 8f, text.length * hit.fontSize * 0.6f),
+                    max(hit.height + 3f, hit.fontSize * 1.4f), hit.text,
+                    text, hit.fontSize.coerceIn(6f, 72f), hit.fontName, cachedFont?.absolutePath))
+                setTool(EditorTool.VIEW, "Text visually replaced. Save as to export")
+            }
+            .setNeutralButton("Get matched font", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            val typed = input.text.toString()
+            dialog.dismiss()
+            confirmFontDownload(hit, typed, suggestion)
+        }
+    }
+
+    private fun confirmFontDownload(hit: PdfTextHit, initial: String, match: FontMatch) {
+        if (FontMatchAssistant.cached(this, match.suggested) != null) {
+            showExistingTextDialog(hit, initial)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Download ${match.suggested}?")
+            .setMessage("${match.description}. A font file and its license will be downloaded " +
+                "from the official Google Fonts repository. Your PDF is NOT uploaded. " +
+                "Download only if you accept the font license.")
+            .setPositiveButton("Download") { _, _ ->
+                statusText.text = "Downloading open-source font…"
+                io.execute {
+                    try {
+                        FontMatchAssistant.downloadOpenFont(applicationContext, match.suggested)
+                        runOnUiThread {
+                            statusText.text = "${match.suggested} installed. Tap Apply to replace text"
+                            showExistingTextDialog(hit, initial)
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            showMessage("Font unavailable: ${e.message}")
+                            showExistingTextDialog(hit, initial)
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Use substitute", null)
+            .show()
+    }
+
+    private fun printCurrentDocument() {
+        val source = originalFile ?: return
+        if (!ensureOpen()) return
+        val snapshots = edits.toList()
+        val formSnapshot = formValues.toMap()
+        statusText.text = "Preparing PDF for Android printing…"
+        io.execute {
+            var temp: File? = null
+            try {
+                temp = File.createTempFile("pdfstudio_print_", ".pdf", cacheDir)
+                temp.outputStream().use { out ->
+                    PdfExporter.save(source, out, snapshots, formSnapshot)
+                }
+                val ready = requireNotNull(temp)
+                runOnUiThread {
+                    try {
+                        PdfPrinter.print(this, ready, fileName, pageCount)
+                        statusText.text = "Android print dialog opened"
+                    } catch (e: Exception) {
+                        ready.delete()
+                        showMessage("Unable to print: ${e.message}")
+                    }
+                }
+                temp = null
+            } catch (e: Exception) {
+                temp?.delete()
+                runOnUiThread { showMessage("Cannot prepare print file: ${e.message}") }
+            }
+        }
     }
 
     private fun askForText() {

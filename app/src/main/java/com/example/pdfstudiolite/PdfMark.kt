@@ -16,6 +16,22 @@ sealed interface PdfMark {
         val color: Int = Color.rgb(15, 23, 42)
     ) : PdfMark
 
+    /** Visual text replacement. Original text is still present in the PDF data.
+     * Never use for private information/redaction. */
+    data class Replacement(
+        override val page: Int,
+        val x: Float,
+        val y: Float,
+        val width: Float,
+        val height: Float,
+        val oldText: String,
+        val newText: String,
+        val fontSize: Float,
+        val fontName: String,
+        val fontPath: String? = null,
+        val color: Int = Color.rgb(15, 23, 42)
+    ) : PdfMark
+
     /** Covers content visually; this is NOT secure redaction. */
     data class Whiteout(
         override val page: Int,
@@ -52,4 +68,4 @@ sealed interface PdfMark {
     ) : PdfMark
 }
 
-enum class EditorTool { VIEW, TEXT, SIGN, COVER, DRAW, HIGHLIGHT }
+enum class EditorTool { VIEW, TEXT, SIGN, COVER, DRAW, HIGHLIGHT, EDIT }

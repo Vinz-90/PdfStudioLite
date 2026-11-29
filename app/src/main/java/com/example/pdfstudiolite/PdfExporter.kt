@@ -65,6 +65,17 @@ object PdfExporter {
                                 cs.restoreGraphicsState()
                             }
                             is PdfMark.Text -> stampText(document, cs, item, offsetX, top)
+                            is PdfMark.Replacement -> {
+                                // This covers the original characters but does not remove them.
+                                cs.setNonStrokingColor(255, 255, 255)
+                                cs.addRect(offsetX + item.x, top - item.y - item.height,
+                                    item.width, item.height)
+                                cs.fill()
+                                stampText(document, cs,
+                                    PdfMark.Text(item.page, item.x, item.y - item.fontSize * 0.1f,
+                                        item.newText, item.fontSize, item.color),
+                                    offsetX, top, item.fontPath)
+                            }
                             is PdfMark.Ink -> {
                                 cs.setStrokingColor(Color.red(item.color), Color.green(item.color), Color.blue(item.color))
                                 cs.setLineWidth(item.strokeWidth)
@@ -101,13 +112,16 @@ object PdfExporter {
         cs: PDPageContentStream,
         mark: PdfMark.Text,
         offsetX: Float,
-        top: Float
+        top: Float,
+        fontPath: String? = null
     ) {
         val lines = mark.text.split('\n')
         val ratio = 2.5f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = mark.color
-            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            typeface = fontPath?.let { path ->
+                try { Typeface.createFromFile(path) } catch (_: Exception) { null }
+            } ?: Typeface.create("sans-serif", Typeface.NORMAL)
             textSize = mark.fontSize * ratio
         }
         val width = max(1f, lines.maxOfOrNull { paint.measureText(it) / ratio } ?: 1f) + 2f
